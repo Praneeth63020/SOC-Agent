@@ -180,12 +180,22 @@ def test_valid_report_content_accepted(rctx):
 @pytest.mark.parametrize("change, expect", [
     ({"executive_summary": "word " * 151}, "151 words"),
     ({"summary_evidence_refs": ["wazuh_alerts.jsonl#L999"]}, "was not returned"),
-    ({"executive_summary": "203.0.113.77 is a known malicious scanner per threat intel and it logged in."},
-     "ip_reputation.json#203.0.113.77"),
+    ({"executive_summary": "198.51.100.200 is a known malicious scanner per threat intel and it logged in."},
+     "lookup_ip returned no intelligence for 198.51.100.200"),
 ])
 def test_bad_summary_rejected(rctx, change, expect):
     out, entry = call_tool(SUBMIT_REPORT_CONTENT, content(**change), rctx)
     assert entry["status"] == "rejected" and expect in json.dumps(out), out
+
+
+def test_summary_about_a_looked_up_ip_gets_its_ref_and_the_mock_label(rctx):
+    text = "203.0.113.77 is a known malicious scanner per threat intel and it logged in."
+    out, entry = call_tool(SUBMIT_REPORT_CONTENT, content(executive_summary=text), rctx)
+    assert entry["status"] == "ok", out
+    assert "ip_reputation.json#203.0.113.77" in rctx.report_content["summary_evidence_refs"]
+    assert rctx.report_content["executive_summary"] == text + " (MOCK intel)"
+    assert entry["arguments"]["executive_summary"] == text                         # audited as sent
+    assert any("cited ip_reputation.json#203.0.113.77" in n for n in out["notes"])
 
 
 def _rec(**kw):
@@ -194,10 +204,28 @@ def _rec(**kw):
             "evidence_refs": ["wazuh_alerts.jsonl#L64"], "requires_approval": True} | kw
 
 
+@pytest.mark.parametrize("recs, fixed, note", [
+    ([_rec(requires_approval=False)], {"type": "containment", "requires_approval": True},
+     "containment needs analyst approval: requires_approval set to true"),
+    ([_rec(type="remediation", requires_approval=False)], {"type": "remediation", "requires_approval": True},
+     "remediation needs analyst approval"),
+    ([_rec(type="investigative", requires_approval=False)], {"type": "containment", "requires_approval": True},
+     "'Block' is a containment action: type set to containment"),
+    ([_rec(pending_action_id=None)], {"type": "containment"}, "empty pending_action_id left out"),
+    ([_rec(pending_action_id="")], {"type": "containment"}, "empty pending_action_id left out"),
+])
+def test_mechanical_recommendation_problems_are_corrected_by_code(rctx, recs, fixed, note):
+    sent = copy.deepcopy(recs)
+    out, entry = call_tool(SUBMIT_REPORT_CONTENT, content(recommendations=recs), rctx)
+    assert entry["status"] == "ok", out
+    assert any(note in n for n in out["notes"]), out["notes"]
+    stored = rctx.report_content["recommendations"][0]
+    assert {k: stored[k] for k in fixed} == fixed
+    assert "pending_action_id" not in stored
+    assert entry["arguments"]["recommendations"] == sent          # the audit trail keeps what the model sent
+
+
 @pytest.mark.parametrize("recs, expect", [
-    ([_rec(requires_approval=False)], "needs requires_approval: true"),
-    ([_rec(type="remediation", requires_approval=False)], "needs requires_approval: true"),
-    ([_rec(type="investigative", requires_approval=False)], "is a containment action"),
     ([_rec(), _rec(action="Isolate fin-app-01.")], "used more than once"),
     ([_rec(pending_action_id="ACT-0000000000")], "is not an action requested"),
     ([_rec(evidence_refs=["tshark_sessions.csv#row999"])], "was not returned"),
@@ -281,3 +309,13 @@ def test_concurrent_refreshes_store_one_version(tmp_path, report_run):
     assert first["version"] == 2 and second is None
     assert st.report(report_run.investigation_id)["markdown"].startswith(
         f"# Incident report {report_run.investigation_id} (v2)")
+
+
+def test_intel_and_verdict_words_in_different_sentences_are_not_a_verdict(rctx):
+    """INV-20261128-51C3701E lost its report: 'reputation' in one sentence and 'suspicious outbound connections' in
+    another were read as an intelligence verdict that needed a ref that cannot exist."""
+    text = ("The source IP is internal (RFC 1918) with no threat reputation in the approved feed. No privilege "
+            "escalation, new accounts, or suspicious outbound connections followed the successful login.")
+    out, entry = call_tool(SUBMIT_REPORT_CONTENT, content(executive_summary=text), rctx)
+    assert entry["status"] == "ok", out
+    assert rctx.report_content["executive_summary"] == text

@@ -475,7 +475,7 @@ def _check(live: bool = False) -> int:
         row("provider", f"PROBLEM: unknown provider {provider!r} (nvidia | mock)")
     row("limits", f"max_iterations plan {base.max_iterations} / investigate {base.investigation_max_iterations} / "
                   f"assess {base.assessment_max_iterations} / report {base.report_max_iterations}; max_tokens "
-                  f"{base.max_tokens} (assess/report {base.assessment_max_tokens}); tool timeout "
+                  f"{base.max_tokens} (plan/assess/report {base.assessment_max_tokens}); tool timeout "
                   f"{base.tool_timeout_s:g} s")
     if base.faults:
         warnings.append("SOC_FAULTS set")

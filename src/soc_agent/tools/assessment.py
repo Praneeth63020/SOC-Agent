@@ -24,6 +24,7 @@ the run (problems are returned exactly, at most MAX_FINDINGS_ATTEMPTS submission
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from functools import lru_cache
@@ -33,7 +34,7 @@ from soc_agent.correlate import BRUTE_FORCE_MIN, correlate, model_view
 from soc_agent.correlate import _internal as _internal_ip
 from soc_agent.schemas import load_schema, load_tool_schema
 from soc_agent.severity import CONFIDENCES, SEVERITIES, rubric  # noqa: F401  (SEVERITIES: level order)
-from soc_agent.tools.base import RunContext, ToolRejection, ToolSpec
+from soc_agent.tools.base import RunContext, ToolRejection, ToolSpec, collect_refs
 
 MAX_FINDINGS_ATTEMPTS = 5      # content checks; findings are 16 fields / 30+ claims (a live model needed 4 once)
 MAX_FORMAT_REJECTIONS = 5      # separate budget for schema (format) rejections, so they do not use up the 5
@@ -61,6 +62,16 @@ _REP_WORDS = re.compile(r"\b(reputation|threat[- ]?intel\w*|intel(?:ligence)?|in
 _REP_VERDICT = re.compile(r"\b(malicious|suspicious|benign|clean|known[- ]bad|blocklist\w*|c2|command[- ]and[- ]control|"
                           r"botnet|bad reputation)\b", re.I)
 _IP = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+|\n+")
+
+
+def _general_intel_verdict(text: str) -> bool:
+    """An intelligence verdict ("intel classifies the source as malicious"): an intel word and a verdict word in
+    the SAME sentence. Over the whole text, "no threat reputation in the feed. ... no suspicious outbound
+    connections" was taken for a verdict, and a live run (INV-20261128-51C3701E) lost its report on it."""
+    return any(_REP_WORDS.search(s) and _REP_VERDICT.search(s) for s in _SENTENCE_END.split(text))
+
+
 _PLACEHOLDER = re.compile(r"^\W*(none|n/?a|nothing|no unknowns?|unknown|tbd|-+)\W*$", re.I)
 
 
@@ -161,7 +172,7 @@ def _reputation_problems(where: str, text: str, refs: list[str] | None, ctx: Run
         elif verdict:
             issues.append(f"{where}: states a reputation verdict about {ip}, but lookup_ip returned no intelligence "
                           f"for {ip} in this run; look it up first, or state it as unknown")
-    if (rep_words and _REP_VERDICT.search(text) and not any(p.startswith(where) for p in issues)
+    if (_general_intel_verdict(text) and not any(p.startswith(where) for p in issues)
             and (not rep_refs if not free else "mock" not in text.lower())):
         issues.append(f"{where}: states an intelligence verdict without "
                       + ("saying it is MOCK intel" if free else
@@ -241,8 +252,16 @@ def findings_problems(f: dict, ctx: RunContext, correlation: dict, rub: dict) ->
                           "justified by such evidence (cite it, or drop the technique)")
         if (n := entry.get("requires_distinct_accounts")) and len({e["account"] for e in cited
                                                                     if e["event_type"] in need}) < n:
+            s = correlation["signals"]
+            others, spray_refs = s.get("other_accounts_targeted") or [], s["refs"].get("spraying") or []
+            # say exactly what to do: a live run (INV-20261128-DED66D94) resubmitted T1110.003 five times
             issues.append(f"{where}: cite failed logins for at least {n} different accounts (password spraying "
-                          "means one source trying several accounts)")
+                          "means one source trying several accounts); "
+                          + (f"the correlation found other targeted accounts ({', '.join(others)}): add their refs "
+                             f"{', '.join(spray_refs[:6])}" if others and spray_refs else
+                             "in this run the failed logins target ONE account, so password spraying does not apply: "
+                             "REMOVE T1110.003 from mitre. Repeated passwords against one account is T1110.001 "
+                             "Brute Force: Password Guessing (cite the failed logins)"))
         issues += _reputation_problems(f"{where} justification", m["justification"], m["evidence_refs"], ctx,
                                        known_rep_ips, failed_ips, refs_field=f"the evidence_refs of {tid}")
         sig = correlation["signals"]
@@ -271,6 +290,18 @@ def findings_problems(f: dict, ctx: RunContext, correlation: dict, rub: dict) ->
                         + [(f"recommended_next_steps {i}", st["action"] + " " + st["rationale"])
                            for i, st in enumerate(f["recommended_next_steps"], 1)]):
         issues += _reputation_problems(where, text, None, ctx, known_rep_ips, failed_ips)
+
+    # question d of the brief: activity after the login (sudo, new accounts) is the strongest sign of compromise;
+    # findings that never cite what the correlation found there answer it incompletely (a live run did this)
+    post = list(dict.fromkeys(correlation["signals"]["refs"].get("privileged", [])
+                              + correlation["signals"]["refs"].get("account_changes", [])))
+    if post:
+        cited = set(collect_refs(f))
+        if missing := [r for r in post if r not in cited]:
+            issues.append(f"related_events: the correlation found privileged / account-change activity on the host "
+                          f"after the login that no part of the findings cites: {', '.join(missing[:6])}. Cite these "
+                          "refs in a related_events claim (what happened after the successful login), and weigh them "
+                          "in the severity")
 
     gaps, conflicts = correlation["gaps"], correlation["conflicts"]
     real_unknowns = [u for u in f["unknowns"] if not _PLACEHOLDER.match(u)]
@@ -393,28 +424,164 @@ def _no_intel_hint(ref: str, correlation: dict) -> str:
             + (f": {', '.join(dict.fromkeys(alt))}" if alt else "") + ")")
 
 
-def _refuse_fact_ids(args: dict, ctx: RunContext) -> None:
-    """A correlate_evidence fact id (e.g. "source_ip_baseline") sent as an evidence_ref: name the fact's real refs
-    (a live model did this three times in a row). Counted as a format rejection."""
-    facts = {f["id"]: f["evidence_refs"] for f in run_correlation(ctx)["facts"]}
-    found = []
+_REF_KEYS = ("evidence_refs", "severity_evidence_refs", "summary_evidence_refs")
+MOCK_LABEL = " (MOCK intel)"
+
+
+def expand_fact_ids(args: dict, ctx: RunContext) -> list[str]:
+    """Refs the code can resolve exactly, replaced in place (returns notes for the model and the audit trail):
+      - a correlate_evidence fact id (e.g. "source_ip_baseline", or "correlate_evidence#source_ip_baseline") sent
+        as an evidence_ref -> that fact's own evidence_refs, which tools returned in this run (live models did this
+        repeatedly and used up their attempts on it); a fact without refs is dropped;
+      - ip_reputation.json#<source ip> when lookup_ip answered for that IP but found no intel record (an internal
+        address) -> the refs of the facts source_ip_type / source_ip_baseline, exactly what the rejection used to
+        ask for (INV-20261121-FA096A9D, INV-20261128-70F2B51D)."""
+    corr = run_correlation(ctx)
+    facts = {f["id"]: f["evidence_refs"] for f in corr["facts"]}
+    src = (corr.get("subject") or {}).get("source_ip")
+    answered = {(c.get("arguments") or {}).get("ip") for c in ctx.tool_calls
+                if c["tool"] == "lookup_ip" and c["status"] == "ok"}
+    src_refs = list(dict.fromkeys(r for fid in ("source_ip_type", "source_ip_baseline") for r in facts.get(fid, [])))
+    notes: list[str] = []
+
+    def replacement(r):
+        if not isinstance(r, str):
+            return None
+        fid = r.split("#", 1)[1] if r.startswith("correlate_evidence#") else r
+        if fid in facts:
+            return facts[fid], f"fact id {r!r} replaced by its evidence_refs {facts[fid] or '(none: dropped)'}"
+        if r.startswith("ip_reputation.json#") and r not in ctx.evidence_refs and src_refs:
+            ip = r.split("#", 1)[1]
+            if ip == src and ip in answered:
+                return src_refs, (f"{r!r} replaced by the refs of the facts source_ip_type / source_ip_baseline "
+                                  f"{src_refs} (lookup_ip found no intel record for {ip}, so there is no "
+                                  "ip_reputation ref)")
+        return None
 
     def walk(v, path):
         if isinstance(v, dict):
             for k, x in v.items():
-                if k in ("evidence_refs", "severity_evidence_refs") and isinstance(x, list):
-                    found.extend((f"{path}{k}", r) for r in x if isinstance(r, str) and r in facts)
+                if k in _REF_KEYS and isinstance(x, list) and any(replacement(r) for r in x):
+                    out = []
+                    for r in x:
+                        if (rep := replacement(r)) is None:
+                            out.append(r)
+                        else:
+                            out.extend(rep[0])
+                            notes.append(f"{path}{k}: {rep[1]}")
+                    v[k] = list(dict.fromkeys(out))
                 else:
                     walk(x, f"{path}{k}/")
         elif isinstance(v, list):
             for i, x in enumerate(v):
                 walk(x, f"{path}{i}/")
     walk(args, "")
-    if found:
-        raise ToolRejection("Invalid arguments for submit_findings.", [
-            f"{path}: {fid!r} is the id of a correlate_evidence fact, not an evidence_ref; cite that fact's "
-            f"evidence_refs instead: {', '.join(facts[fid]) or '(it has none: drop it)'}" for path, fid in found][:8],
-            hint="evidence_refs are strings such as wazuh_alerts.jsonl#L64 exactly as tools returned them.")
+    return notes[:8] + ([f"... and {len(notes) - 8} more refs replaced"] if len(notes) > 8 else [])
+
+
+def cite_and_label(text, refs, ctx: RunContext, known_rep_ips: set[str], failed_ips: set[str]):
+    """Make a reputation statement traceable and labelled, without changing what it says. Returns
+    (text, cited, labelled); `refs` (a list, or None for free text without refs) is extended in place.
+      - cite: the text cites evidence and talks about the reputation of an IP that lookup_ip answered in this
+        run, but its refs lack that IP's ip_reputation.json#<ip> ref -> the ref is added (lookup_ip returned it);
+      - label: the text rests on this run's MOCK intel (cites an ip_reputation ref; for free text, discusses a
+        looked-up IP's reputation, or states a verdict while the only intel in this run is the MOCK feed) but
+        does not say MOCK -> " (MOCK intel)" is appended.
+    Never for an IP whose lookup failed or that was not looked up, and never when the run has no intel: those
+    statements are still rejected by _reputation_problems (no reputation without evidence)."""
+    if not isinstance(text, str):
+        return text, [], False
+    cited: list[str] = []
+    for ip in sorted(set(_IP.findall(text))):
+        ref = f"ip_reputation.json#{ip}"
+        # only for a text that already cites evidence: an uncited claim stays a rejection ("cite your evidence")
+        if isinstance(refs, list) and refs and ip in known_rep_ips and ip not in failed_ips and ref not in refs and \
+                (_verdict_about(ip, text) or _REP_WORDS.search(text)):
+            refs.append(ref)
+            cited.append(ref)
+    if "mock" in text.lower():
+        return text, cited, False
+    if refs is not None:
+        need = isinstance(refs, list) and any(ctx.evidence_refs.get(r) == "lookup_ip" for r in refs
+                                              if isinstance(r, str))
+    else:
+        ips = set(_IP.findall(text))
+        all_looked_up = all(ip in known_rep_ips and ip not in failed_ips for ip in ips)
+        about_known_ip = any(ip in known_rep_ips and (_verdict_about(ip, text) or _REP_WORDS.search(text))
+                             for ip in ips)
+        general_verdict = _general_intel_verdict(text)
+        need = bool(known_rep_ips) and (about_known_ip or (general_verdict and all_looked_up))
+    return (text.rstrip() + MOCK_LABEL, cited, True) if need else (text, cited, False)
+
+
+def label_mock_intel(text, refs, ctx: RunContext, known_rep_ips: set[str], failed_ips: set[str] = frozenset()):
+    """cite_and_label for callers that only need (text, labelled)."""
+    text, _, labelled = cite_and_label(text, refs, ctx, known_rep_ips, set(failed_ips))
+    return text, labelled
+
+
+def _normalize_findings(f: dict, ctx: RunContext) -> list[str]:
+    """Mechanical corrections the code can make without changing what the findings claim (each one noted and
+    audited): the lookup_ip ref of a looked-up IP whose reputation a text discusses, the "MOCK intel" label, the
+    catalog name of a MITRE technique id, and approval for containment next steps (only ever stricter). In
+    place; tolerant of malformed arguments (the schema check comes later)."""
+    notes: list[str] = []
+    known = {r.split("#", 1)[1] for r, tool in ctx.evidence_refs.items() if tool == "lookup_ip"}
+    failed = _failed_lookup_ips(ctx)
+
+    def label(where: str, obj: dict, key: str, refs) -> None:
+        if isinstance(obj, dict) and key in obj:
+            obj[key], cited, done = cite_and_label(obj.get(key), refs, ctx, known, failed)
+            if cited:
+                notes.append(f"{where}: cited {', '.join(cited)} (the text discusses that IP's reputation)")
+            if done:
+                notes.append(f"{where}: added 'MOCK intel' (it rests on the MOCK intel feed)")
+
+    for k in ANSWER_KEYS:
+        for i, c in enumerate(f.get(k) if isinstance(f.get(k), list) else [], 1):
+            label(f"{k} claim {i}", c, "statement", c.get("evidence_refs") if isinstance(c, dict) else None)
+    label("severity_rationale", f, "severity_rationale", f.get("severity_evidence_refs"))
+    label("confidence_rationale", f, "confidence_rationale", None)
+    for h in f.get("hypotheses") if isinstance(f.get("hypotheses"), list) else []:
+        if isinstance(h, dict):
+            label(f"hypothesis {h.get('id')} reasoning", h, "reasoning", h.get("evidence_refs"))
+    alts = f.get("alternative_explanations")
+    if isinstance(alts, list):
+        for i, x in enumerate(alts):
+            alts[i], done = label_mock_intel(x, None, ctx, known, failed)
+            if done:
+                notes.append(f"alternative_explanations {i + 1}: added 'MOCK intel'")
+    catalog = mitre_catalog()
+    for m in f.get("mitre") if isinstance(f.get("mitre"), list) else []:
+        if not isinstance(m, dict):
+            continue
+        entry = catalog.get(m.get("technique_id"))
+        if entry and isinstance(m.get("name"), str):
+            names = {entry["name"].lower(), entry["name"].split(": ", 1)[-1].lower()}
+            if m["name"].strip().lower() not in names:
+                notes.append(f"mitre {m['technique_id']}: name {m['name']!r} replaced by the catalog name "
+                             f"{entry['name']!r}")
+                m["name"] = entry["name"]
+        label(f"mitre {m.get('technique_id')} justification", m, "justification", m.get("evidence_refs"))
+    for i, s in enumerate(f.get("recommended_next_steps") if isinstance(f.get("recommended_next_steps"), list)
+                          else [], 1):
+        if not isinstance(s, dict):
+            continue
+        if s.get("type") == "investigative" and isinstance(s.get("action"), str) and \
+                (hit := _CONTAINMENT.search(s["action"])):
+            s["type"] = "containment"
+            notes.append(f"recommended_next_steps {i}: {hit.group(0)!r} is a containment action: type set to "
+                         "containment")
+        if s.get("type") == "containment" and s.get("requires_approval") is not True:
+            s["requires_approval"] = True
+            notes.append(f"recommended_next_steps {i}: containment needs analyst approval: requires_approval set "
+                         "to true")
+        if isinstance(s.get("action"), str) and isinstance(s.get("rationale"), str):
+            _, done = label_mock_intel(s["action"] + " " + s["rationale"], None, ctx, known, failed)
+            if done:
+                s["rationale"] = s["rationale"].rstrip() + MOCK_LABEL
+                notes.append(f"recommended_next_steps {i}: added 'MOCK intel'")
+    return notes
 
 
 def _content_attempts(ctx: RunContext) -> int:
@@ -448,6 +615,11 @@ def _level_conditions(level: str, correlation: dict) -> str:
             "the rubric's factors in this run point higher.")
 
 
+def _fix_note(fixes: list[str]) -> list[str]:
+    return [f"Corrected by code (nothing else changed; keep these in a resubmission): {'; '.join(fixes)}."] \
+        if fixes else []
+
+
 def _justification_note(args: dict) -> list[str]:
     sj = args.get("severity_justification")
     mixed_up = sj is None or isinstance(sj, str) or (isinstance(sj, list) and any(isinstance(x, str) for x in sj))
@@ -457,27 +629,32 @@ def _justification_note(args: dict) -> list[str]:
 def _carry_over(args: dict, ctx: RunContext) -> tuple[dict, list[str]]:
     """A resubmission that leaves out required fields gets them from the model's own previous submission in
     this run (a live model regenerating ~9 KB of findings kept dropping one field). The merged findings then
-    get the FULL schema and every check; nothing is filled in by the application."""
-    _refuse_fact_ids(args, ctx)
+    get the FULL schema and every check; nothing is filled in by the application. Mechanical corrections
+    (fact ids -> their refs, the MOCK intel label, MITRE catalog names, approval for containment) are made here
+    and returned as notes; the audit trail keeps the arguments exactly as the model sent them."""
     if ctx.findings is None:
         fmt = sum(1 for c in ctx.tool_calls if c["tool"] == SUBMIT_FINDINGS.name and _format_rejected(c))
         if fmt >= MAX_FORMAT_REJECTIONS or _content_attempts(ctx) >= MAX_FINDINGS_ATTEMPTS:
             raise ToolRejection(f"Too many findings submissions (limits: {MAX_FINDINGS_ATTEMPTS} checked, "
                                 f"{MAX_FORMAT_REJECTIONS} with format errors). Stop and report failure.")
+    args = copy.deepcopy(args)                       # never change the arguments the audit trail records
+    fixes = expand_fact_ids(args, ctx)
     required = load_schema("findings")["required"]
     prev = ctx.findings_draft
     missing = [k for k in required if k not in args]
     if ctx.findings is not None or not prev or not missing:
+        fixes += _normalize_findings(args, ctx)
         ctx.findings_draft = dict(args)
-        return args, _justification_note(args)
+        return args, _fix_note(fixes) + _justification_note(args)
     # a field the previous attempt got WRONG is never carried over (that would repeat its problems forever, as a
     # live run did): leaving it out then fails the schema with "'<field>' is a required property" and this note
     flawed = set(ctx.findings_flawed_fields)
     carried = [k for k in missing if k in prev and k not in flawed]
     refused = [k for k in missing if k in flawed]
-    merged = {**args, **{k: prev[k] for k in carried}}
+    merged = {**args, **{k: copy.deepcopy(prev[k]) for k in carried}}
+    fixes += _normalize_findings(merged, ctx)
     ctx.findings_draft = merged
-    notes = []
+    notes = _fix_note(fixes)
     if carried:
         notes.append(f"Fields missing from this submission were taken from your previous submission: "
                      f"{', '.join(carried)}.")

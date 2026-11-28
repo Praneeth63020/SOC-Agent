@@ -294,7 +294,7 @@ Division of work:
 | **Agent (LLM through Hermes)** | chooses tools from the alert and the results, explains each call, skips irrelevant plan steps, follows new leads (e.g. an outbound destination), decides when to correlate, writes the findings, may disagree with the rubric (with a reason) | compute the timeline or counts, invent evidence, take any action |
 | **correlate.py** (deterministic) | builds the phase-labelled timeline, facts (counts, success after failures, baseline, spraying, post-login activity, tshark vs Wazuh), gaps (failed / missing / timed-out / uncovered sources), conflicts and suggested follow-ups, **only from tool results of this run** | read any file itself, guess |
 | **severity.py** (deterministic) | applies the documented rubric ([`severity.md`](severity.md)): severity + score + factors with refs; confidence + reasons | overwrite the agent's severity |
-| **submit_findings** | rejects findings that do not trace back to this run's evidence or overstate certainty (rules below) | fill in or correct findings |
+| **submit_findings** | rejects findings that do not trace back to this run's evidence or overstate certainty (rules below); makes only mechanical corrections, each noted and audited (MOCK label, catalog name, real refs for a fact id or a looked-up IP, stricter approval: [`tools.md`](tools.md)) | fill in findings or change what they claim |
 
 `submit_findings` checks (in code, on top of the full schema; exact problems go back to the model):
 
@@ -302,11 +302,12 @@ Division of work:
 |---|---|---|
 | every evidence_ref was returned by a tool in this run | `timeline claim 1: evidence_ref 'wazuh_alerts.jsonl#L999' was not returned by any tool in this run` | `test_unknown_ref_is_rejected`, `test_fake_ref_is_rejected_then_fixed` |
 | every claim cites at least one ref (only `unknowns` may not) | `claim has no evidence_refs; cite the refs it rests on, or move the statement to unknowns` | `test_claim_without_ref_is_rejected` |
-| MITRE id in the local catalog, exact name, cited events of the right kind | `mitre T1078: none of the cited refs is a auth_success event` | `test_mitre_must_be_in_the_catalog_and_justified` |
+| MITRE id in the local catalog (a wrong name for a catalog id is corrected by code), cited events of the right kind | `mitre T1078: none of the cited refs is a auth_success event` | `test_mitre_must_be_in_the_catalog_and_justified`, `test_wrong_mitre_name_is_replaced_by_the_catalog_name` |
 | gaps: `unknowns` not empty and confidence not high; conflicts: confidence not high | `confidence: cannot be high while evidence is missing, failed, timed out or conflicting` | `test_high_confidence_with_a_timed_out_tool_is_rejected`, `test_high_confidence_despite_a_timeout_is_rejected_then_fixed` |
-| IP reputation: cite the lookup_ip ref and say MOCK; a failed lookup only in unknowns | `cites IP intelligence (...) but does not say it is MOCK intel` | `test_reputation_claim_without_mock_label_is_rejected`, `test_reputation_after_a_failed_lookup_must_go_to_unknowns` |
+| IP reputation rests on a successful lookup_ip and is labelled MOCK (a missing label or lookup ref is added by code); a failed lookup only in unknowns | `talks about the reputation of 203.0.113.77, but lookup_ip for 203.0.113.77 failed or timed out in this run` | `test_reputation_claim_without_mock_label_is_labelled_by_code`, `test_reputation_after_a_failed_lookup_must_go_to_unknowns`, `test_mechanical_corrections_never_rescue_a_reputation_claim_after_a_failed_lookup` |
 | hypotheses = exactly the plan's ids; supported/refuted cite refs | `missing plan hypothesis id(s) ['H3']` | `test_hypotheses_and_next_steps` |
-| containment only with `requires_approval: true` | `containment is only a recommendation for analyst consideration` | `test_hypotheses_and_next_steps[containment-no-approval]` |
+| containment only with `requires_approval: true` (set by code, as is type containment for a containment verb) | noted: `requires_approval set to true` | `test_containment_without_approval_gets_approval`, `test_containment_labelled_investigative_is_made_containment_with_approval` |
+| sudo / account changes after the login are cited | `related_events: the correlation found privileged / account-change activity on the host after the login that no part of the findings cites` | `test_findings_that_ignore_post_login_sudo_and_new_user_are_rejected` |
 | severity differs from the rubric: rationale must address it (rejected once with the rubric's factors, then accepted and recorded) | `severity: medium differs from the rubric (critical, rule C1 ...)` | `test_severity_disagreement_*` |
 
 Each run reads one **data root** (`RunContext.data_dir`: `data/` by default, or a scenario under `data/scenarios/<name>/` via `--data-dir`, `SOC_DATA_DIR` or `?case=`). That is how the six Day 3 scenarios run the same code on different SYNTHETIC evidence.

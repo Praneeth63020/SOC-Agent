@@ -18,16 +18,16 @@ The **[MOCK LLM]** banner and the `[MOCK]` prefix on every agent text mark the m
 
 ## `nvidia/`: real model on NVIDIA NIM
 
-Reports produced by the real model (`nvidia/nemotron-3.5-lightning-30b-a3b`) on 2026-11-21 in the NVIDIA scenario matrix; the file name carries the model and the date, and the report's provenance section names the model. For each scenario the first run that met its expectations was copied. The data is still SYNTHETIC and the intelligence MOCK.
+Reports produced by the real model (`nvidia/nemotron-3.5-lightning-30b-a3b`) on 2026-11-28 in the NVIDIA scenario matrix; the file name carries the model and the date, and the report's provenance section names the model. For each scenario the first run that met its expectations was copied. The data is still SYNTHETIC and the intelligence MOCK.
 
 | Brief category | Report |
 |---|---|
-| suspicious | [`nvidia/compromise-nemotron-3.5-lightning-30b-a3b-2026-11-21.md`](nvidia/compromise-nemotron-3.5-lightning-30b-a3b-2026-11-21.md) (critical / medium, rubric agrees; two containment requests pending) |
-| normal | [`nvidia/normal-nemotron-3.5-lightning-30b-a3b-2026-11-21.md`](nvidia/normal-nemotron-3.5-lightning-30b-a3b-2026-11-21.md) |
-| benign | [`nvidia/benign-nemotron-3.5-lightning-30b-a3b-2026-11-21.md`](nvidia/benign-nemotron-3.5-lightning-30b-a3b-2026-11-21.md) |
-| incomplete | [`nvidia/incomplete-nemotron-3.5-lightning-30b-a3b-2026-11-21.md`](nvidia/incomplete-nemotron-3.5-lightning-30b-a3b-2026-11-21.md) |
-| tool failure | [`nvidia/tool_failure-nemotron-3.5-lightning-30b-a3b-2026-11-21.md`](nvidia/tool_failure-nemotron-3.5-lightning-30b-a3b-2026-11-21.md) |
+| suspicious | [`nvidia/compromise-nemotron-3.5-lightning-30b-a3b-2026-11-28.md`](nvidia/compromise-nemotron-3.5-lightning-30b-a3b-2026-11-28.md) (critical / medium, rubric agrees; one containment request pending) |
+| normal | [`nvidia/normal-nemotron-3.5-lightning-30b-a3b-2026-11-28.md`](nvidia/normal-nemotron-3.5-lightning-30b-a3b-2026-11-28.md) |
+| benign | [`nvidia/benign-nemotron-3.5-lightning-30b-a3b-2026-11-28.md`](nvidia/benign-nemotron-3.5-lightning-30b-a3b-2026-11-28.md) |
+| incomplete | [`nvidia/incomplete-nemotron-3.5-lightning-30b-a3b-2026-11-28.md`](nvidia/incomplete-nemotron-3.5-lightning-30b-a3b-2026-11-28.md) |
+| tool failure | [`nvidia/tool_failure-nemotron-3.5-lightning-30b-a3b-2026-11-28.md`](nvidia/tool_failure-nemotron-3.5-lightning-30b-a3b-2026-11-28.md) |
 
-All runs, including the 4 that failed, are in [`../test-report.md`](../test-report.md) and [`../results/scenarios-nvidia.json`](../results/scenarios-nvidia.json).
+All runs, including the one that failed, are in [`../test-report.md`](../test-report.md) and [`../results/scenarios-nvidia.json`](../results/scenarios-nvidia.json).
 
 A report changes version when an analyst decides an action or closes the investigation (`python -m soc_agent report INV-...` shows the latest); the samples are version 1: actions still pending.

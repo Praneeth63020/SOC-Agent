@@ -191,12 +191,15 @@ def test_verdict_about_an_ip_that_was_never_looked_up_is_refused(alert, statemen
 @pytest.mark.parametrize("action", ["Rotate j.mehta credentials and log out all sessions.",
                                     "Take fin-app-01 offline and remove the backup_svc account.",
                                     "Suspend j.mehta pending review."])
-def test_more_containment_wording_cannot_be_labelled_investigative(alert, action):
+def test_more_containment_wording_labelled_investigative_becomes_containment(alert, action):
     ctx = make_ctx(alert)
     f = valid(ctx)
     f["recommended_next_steps"].append({"action": action, "type": "investigative", "rationale": "Contain it.",
                                         "requires_approval": False})
-    rejected(ctx, f, "is a containment action")
+    out, entry = call_tool(SUBMIT_FINDINGS, f, ctx)
+    assert entry["status"] == "ok" and any("is a containment action" in n for n in out["notes"]), out
+    step = ctx.findings["recommended_next_steps"][-1]
+    assert step["type"] == "containment" and step["requires_approval"] is True
 
 
 def test_saying_rubric_is_not_enough_to_disagree(alert):
@@ -221,22 +224,21 @@ def test_internal_source_outside_the_baseline_does_not_lower_severity():
     assert f["points"] == 0 and "lateral movement" in f["factor"]
 
 
-def test_a_rationale_problem_points_at_the_field_that_holds_its_refs(alert):
-    """Live NVIDIA run INV-20261121-A62EAB3F: the model wrote the intel ref into severity_rationale's TEXT four times,
-    because the problem named only severity_rationale and the hint said to keep every other field unchanged."""
+def test_a_rationale_about_a_looked_up_ip_gets_the_ref_in_the_field_that_holds_its_refs(alert):
+    """Live NVIDIA run INV-20261121-A62EAB3F: the model wrote the intel ref into severity_rationale's TEXT four times
+    and used up its attempts. The ref (returned by lookup_ip in this run) is now added to severity_evidence_refs,
+    the field that holds the rationale's refs, and the reply says so; the audit keeps what the model sent."""
     ctx = make_ctx(alert)
     f = valid(ctx)
     f["severity_rationale"] = ("Critical severity per rubric: success after brute force and sudo on a high-criticality "
                                f"host. MOCK intel: {ATTACKER} classified malicious per ip_reputation.json#{ATTACKER}.")
     f["severity_evidence_refs"] = [SUCCESS, "inventory.json#hosts/fin-app-01"]
     out, entry = call_tool(SUBMIT_FINDINGS, f, ctx)
-    assert entry["status"] == "rejected"
-    assert (f'add "ip_reputation.json#{ATTACKER}" to severity_evidence_refs (writing it in the text is not citing)'
-            in out["problems"][0])
-    assert "severity_evidence_refs" in out["hint"] and "severity_rationale" in out["hint"]
-    f["severity_evidence_refs"].append(f"ip_reputation.json#{ATTACKER}")          # the fix the message asks for
-    out, entry = call_tool(SUBMIT_FINDINGS, f, ctx)
     assert entry["status"] == "ok", out
+    assert ctx.findings["severity_evidence_refs"] == [SUCCESS, "inventory.json#hosts/fin-app-01",
+                                                      f"ip_reputation.json#{ATTACKER}"]
+    assert entry["arguments"]["severity_evidence_refs"] == [SUCCESS, "inventory.json#hosts/fin-app-01"]
+    assert any(f"severity_rationale: cited ip_reputation.json#{ATTACKER}" in n for n in out["notes"])
 
 
 # ------------------------------------- replay of real NVIDIA output (benign scenario)
@@ -395,19 +397,24 @@ def test_a_sub_technique_satisfies_a_required_technique():
         assert (not any("T1078" in p for p in check_expected(a, exp, None, mock=False))) is ok
 
 
-def test_a_fact_id_sent_as_a_ref_names_the_facts_real_refs(alert):
-    """INV-20261121-FA096A9D cited 'source_ip_baseline' (a fact id) as an evidence_ref three times."""
+@pytest.mark.parametrize("ref", ["source_ip_baseline", "correlate_evidence#source_ip_baseline"])
+def test_a_fact_id_sent_as_a_ref_is_replaced_by_the_facts_real_refs(alert, ref):
+    """INV-20261121-FA096A9D cited 'source_ip_baseline' (a fact id) as an evidence_ref three times and used up
+    its attempts; the code now replaces the id with the fact's own refs (returned by tools in this run)."""
     ctx = make_ctx(alert)
     f = valid(ctx)
-    f["hypotheses"][0]["evidence_refs"] = ["source_ip_baseline"]
+    f["hypotheses"][0]["evidence_refs"] = [ref]
     out, entry = call_tool(SUBMIT_FINDINGS, f, ctx)
-    assert entry["status"] == "rejected" and out["error"].startswith("Invalid arguments")      # a format rejection
-    assert ("'source_ip_baseline' is the id of a correlate_evidence fact, not an evidence_ref; cite that fact's "
-            "evidence_refs instead: inventory.json#accounts/j.mehta") in out["problems"][0]
+    assert entry["status"] == "ok", out
+    assert entry["arguments"]["hypotheses"][0]["evidence_refs"] == [ref]          # audited as sent
+    assert "inventory.json#accounts/j.mehta" in ctx.findings["hypotheses"][0]["evidence_refs"]
+    assert ref not in ctx.findings["hypotheses"][0]["evidence_refs"]
+    assert any(f"fact id {ref!r} replaced by its evidence_refs" in n for n in out["notes"])
 
 
-def test_citing_intel_for_an_internal_ip_names_what_to_cite_instead():
-    """INV-20261121-FA096A9D cited ip_reputation.json#10.20.1.45: lookup_ip returns no ref for internal addresses."""
+def test_citing_intel_for_an_internal_ip_is_replaced_by_the_source_ip_facts_refs():
+    """INV-20261121-FA096A9D and INV-20261128-70F2B51D cited ip_reputation.json#10.20.1.45: lookup_ip returns no
+    ref for internal addresses. The code now cites what the rejection used to ask for."""
     from soc_agent.tools.evidence import EVIDENCE_TOOLS
     alert = load_alert(ROOT / "data" / "scenarios" / "benign" / "alert.json")
     ctx = RunContext("INV-TEST-INT", alert, plan=build_mock_plan(alert), data_dir=ROOT / "data" / "scenarios" / "benign")
@@ -418,8 +425,20 @@ def test_citing_intel_for_an_internal_ip_names_what_to_cite_instead():
     f = valid(ctx)
     f["source_ip_intelligence"] = [{"statement": f"MOCK intel: {OFFICE} is internal.",
                                     "evidence_refs": [f"ip_reputation.json#{OFFICE}"]}]
-    rejected(ctx, f, f"lookup_ip found no intel record for {OFFICE}, so there is no ip_reputation ref to cite; for the "
-                     "source IP cite the refs of the facts source_ip_type / source_ip_baseline: wazuh_alerts.jsonl#L")
+    out, entry = call_tool(SUBMIT_FINDINGS, f, ctx)
+    assert entry["status"] == "ok", out
+    refs = ctx.findings["source_ip_intelligence"][0]["evidence_refs"]
+    assert refs and f"ip_reputation.json#{OFFICE}" not in refs and all(r in ctx.evidence_refs for r in refs)
+    assert any("lookup_ip found no intel record for" in n for n in out["notes"])
+    assert entry["arguments"]["source_ip_intelligence"][0]["evidence_refs"] == [f"ip_reputation.json#{OFFICE}"]
+
+
+def test_an_intel_ref_for_an_ip_that_was_never_looked_up_is_still_rejected(alert):
+    ctx = make_ctx(alert)
+    f = valid(ctx)
+    f["source_ip_intelligence"] = [{"statement": "MOCK intel: 192.0.2.99 is internal.",
+                                    "evidence_refs": ["ip_reputation.json#192.0.2.99"]}]
+    rejected(ctx, f, "evidence_ref 'ip_reputation.json#192.0.2.99' was not returned by any tool in this run")
 
 
 def test_uncomparable_tshark_and_wazuh_get_a_concrete_follow_up():
@@ -507,3 +526,23 @@ def test_run_scenarios_retries_once_after_a_rate_limit(monkeypatch):
     settings = type("S", (), {"is_mock": False})()
     row = rs._with_retry(lambda: next(rows), settings, "benign")
     assert row["investigation_id"] == "INV-2" and row["note"] == "retried once after HTTP 429; first run INV-1"
+
+
+def test_spraying_when_only_one_account_was_targeted_says_to_remove_it():
+    """INV-20261128-DED66D94 resubmitted T1110.003 five times: the rejection now says what to do instead."""
+    from soc_agent.tools.evidence import EVIDENCE_TOOLS
+    alert = load_alert(ROOT / "data" / "scenarios" / "benign" / "alert.json")
+    ctx = RunContext("INV-TEST-SPRAY", alert, plan=build_mock_plan(alert),
+                     data_dir=ROOT / "data" / "scenarios" / "benign")
+    specs = {s.name: s for s in EVIDENCE_TOOLS}
+    for tool, args in [("search_logs", {"source": "all", "account": "j.mehta", "limit": 200}),
+                       ("lookup_ip", {"ip": OFFICE}), ("get_asset_context", {"account": "j.mehta"})]:
+        call_tool(specs[tool], args, ctx)
+    f = valid(ctx)
+    fail = next(r for r, e in ((r, e) for res in ctx.evidence_results if res["tool"] == "search_logs"
+                               for e in res["result"]["events"] for r in [e["evidence_ref"]])
+                if e["event_type"] == "auth_failure")
+    f["mitre"].append({"technique_id": "T1110.003", "name": "Password Spraying",
+                       "justification": "Several failed logins from one source.", "evidence_refs": [fail]})
+    rejected(ctx, f, "in this run the failed logins target ONE account, so password spraying does not apply: "
+                     "REMOVE T1110.003 from mitre")

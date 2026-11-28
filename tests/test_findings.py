@@ -120,11 +120,9 @@ def test_severity_needs_evidence(ctx):
       "evidence_refs": [FAIL]}, "mitre T1078: none of the cited refs is a auth_success event"),
     ({"technique_id": "T1078", "name": "Valid Accounts", "justification": "No evidence.", "evidence_refs": []},
      "mitre T1078: cite the events that justify this technique"),
-    ({"technique_id": "T1548.003", "name": "Sudo Abuse", "justification": "sudo to root.", "evidence_refs": [SUDO]},
-     "name should be 'Abuse Elevation Control Mechanism: Sudo and Sudo Caching'"),
     ({"technique_id": "T1110.003", "name": "Password Spraying", "justification": "One account only.",
       "evidence_refs": [FAIL, "wazuh_alerts.jsonl#L12"]}, "cite failed logins for at least 2 different accounts"),
-], ids=["not-in-catalog", "wrong-evidence-kind", "no-refs", "wrong-name", "spraying-one-account"])
+], ids=["not-in-catalog", "wrong-evidence-kind", "no-refs", "spraying-one-account"])
 def test_mitre_must_be_in_the_catalog_and_justified(ctx, entry, needle):
     f = valid(ctx)
     f["mitre"].append(entry)
@@ -168,18 +166,61 @@ def test_unresolved_conflict_forbids_high_confidence(alert):
 
 
 # ------------------------------------------------------------------------ IP reputation
-def test_reputation_claim_without_mock_label_is_rejected(ctx):
+def accepted_with_note(ctx, findings, needle):
+    """Accepted after a mechanical correction by code: the note says what changed, and the audit trail keeps the
+    arguments exactly as the model sent them."""
+    sent = copy.deepcopy(findings)
+    out, entry = call_tool(SUBMIT_FINDINGS, findings, ctx)
+    assert entry["status"] == "ok" and ctx.findings is not None, out
+    assert any(needle in n for n in out["notes"]), out["notes"]
+    assert entry["arguments"] == sent and findings == sent       # audited as sent; the caller's dict is untouched
+    return ctx.findings
+
+
+def test_reputation_claim_without_mock_label_is_labelled_by_code(ctx):
     f = valid(ctx)
     f["source_ip_intelligence"] = [{"statement": f"{ATTACKER} is classified malicious with score 92.",
                                     "evidence_refs": [f"ip_reputation.json#{ATTACKER}"]}]
-    rejected_with(ctx, f, "does not say it is MOCK intel")
+    stored = accepted_with_note(ctx, f, "source_ip_intelligence claim 1: added 'MOCK intel'")
+    assert stored["source_ip_intelligence"][0]["statement"] == f"{ATTACKER} is classified malicious with score 92. " \
+                                                               "(MOCK intel)"
 
 
-def test_reputation_claim_without_lookup_ref_is_rejected(ctx):
+def test_wrong_mitre_name_is_replaced_by_the_catalog_name(ctx):
+    f = valid(ctx)
+    f["mitre"].append({"technique_id": "T1548.003", "name": "Sudo Abuse", "justification": "sudo to root.",
+                       "evidence_refs": [SUDO]})
+    stored = accepted_with_note(ctx, f, "name 'Sudo Abuse' replaced by the catalog name")
+    assert stored["mitre"][-1]["name"] == "Abuse Elevation Control Mechanism: Sudo and Sudo Caching"
+
+
+def test_mechanical_corrections_never_rescue_a_reputation_claim_after_a_failed_lookup(failed_ctx):
+    f = valid(failed_ctx)
+    f["source_ip_intelligence"] = [{"statement": f"{ATTACKER} is a known malicious scanner.",
+                                    "evidence_refs": [SUCCESS]}]
+    rejected_with(failed_ctx, f, f"lookup_ip for {ATTACKER} failed or timed out")
+
+
+def test_reputation_claim_missing_the_lookup_ref_gets_it_from_this_run(ctx):
     f = valid(ctx)
     f["source_ip_intelligence"] = [{"statement": f"Threat intelligence (MOCK) says {ATTACKER} is malicious.",
                                     "evidence_refs": [SUCCESS]}]
-    rejected_with(ctx, f, f"does not cite ip_reputation.json#{ATTACKER}")
+    stored = accepted_with_note(ctx, f, f"cited ip_reputation.json#{ATTACKER}")
+    assert stored["source_ip_intelligence"][0]["evidence_refs"] == [SUCCESS, f"ip_reputation.json#{ATTACKER}"]
+
+
+def test_uncited_reputation_claim_is_still_rejected(ctx):
+    f = valid(ctx)
+    f["source_ip_intelligence"] = [{"statement": f"Threat intelligence (MOCK) says {ATTACKER} is malicious.",
+                                    "evidence_refs": []}]
+    rejected_with(ctx, f, "claim has no evidence_refs")
+
+
+def test_reputation_of_an_ip_never_looked_up_is_not_cited_for_the_model(ctx):
+    f = valid(ctx)
+    f["source_ip_intelligence"] = [{"statement": "192.0.2.200 is a known malicious scanner (MOCK intel).",
+                                    "evidence_refs": [SUCCESS]}]
+    rejected_with(ctx, f, "lookup_ip returned no intelligence for 192.0.2.200")
 
 
 def test_verdict_without_any_intel_ref_is_rejected(ctx):
@@ -240,10 +281,7 @@ def test_severity_more_than_one_level_from_the_rubric_is_rejected_every_time(ctx
     (lambda f: f["hypotheses"].append({**f["hypotheses"][0], "id": "H9"}), "['H9'] are not hypotheses of the plan"),
     (lambda f: f["hypotheses"].append(dict(f["hypotheses"][0])), "H1 appears more than once"),
     (lambda f: f["hypotheses"][0].update(evidence_refs=[]), "hypothesis H1: status supported needs at least one"),
-    (lambda f: f["recommended_next_steps"].append({"action": "Block 203.0.113.77 now.", "type": "containment",
-                                                   "rationale": "It is bad.", "requires_approval": False}),
-     "needs requires_approval: true (nothing is executed)"),
-], ids=["missing-hypothesis", "extra-hypothesis", "duplicate", "supported-without-refs", "containment-no-approval"])
+], ids=["missing-hypothesis", "extra-hypothesis", "duplicate", "supported-without-refs"])
 def test_hypotheses_and_next_steps(ctx, change, needle):
     f = valid(ctx)
     change(f)
@@ -337,17 +375,79 @@ def test_plain_log_statements_about_an_ip_are_not_reputation_claims(failed_ctx):
 def test_reputation_in_hypothesis_reasoning_and_mitre_justification_is_checked(ctx):
     f = valid(ctx)
     f["hypotheses"][0]["reasoning"] = f"{ATTACKER} has a malicious reputation in threat intelligence."
-    rejected_with(ctx, f, f"hypothesis H1 reasoning: talks about the reputation of {ATTACKER} but does not cite")
-    f = valid(ctx)
+    stored = accepted_with_note(ctx, f, f"hypothesis H1 reasoning: cited ip_reputation.json#{ATTACKER}")
+    assert f"ip_reputation.json#{ATTACKER}" in stored["hypotheses"][0]["evidence_refs"]
+    assert stored["hypotheses"][0]["reasoning"].endswith("(MOCK intel)")
+    ctx2 = make_ctx(ctx.alert)
+    f = valid(ctx2)
     f["mitre"][0]["justification"] = "Failed logins from a source the intel feed lists as malicious."
     f["mitre"][0]["evidence_refs"] = f["mitre"][0]["evidence_refs"] + [f"ip_reputation.json#{ATTACKER}"]
-    rejected_with(ctx, f, "justification: cites IP intelligence")
+    stored = accepted_with_note(ctx2, f, f"mitre {f['mitre'][0]['technique_id']} justification: added 'MOCK intel'")
+    assert stored["mitre"][0]["justification"].endswith("(MOCK intel)")
 
 
 @pytest.mark.parametrize("action", ["Block 203.0.113.77 at the firewall.", "Disable j.mehta.",
                                     "Isolate fin-app-01 from the network.", "Reset j.mehta's password."])
-def test_containment_cannot_be_labelled_investigative(ctx, action):
+def test_containment_labelled_investigative_is_made_containment_with_approval(ctx, action):
     f = valid(ctx)
     f["recommended_next_steps"].append({"action": action, "type": "investigative", "rationale": "Stop the attacker.",
                                         "requires_approval": False})
-    rejected_with(ctx, f, "is a containment action; set type containment and requires_approval: true")
+    stored = accepted_with_note(ctx, f, "is a containment action: type set to containment")
+    assert stored["recommended_next_steps"][-1]["type"] == "containment"
+    assert stored["recommended_next_steps"][-1]["requires_approval"] is True
+
+
+def test_containment_without_approval_gets_approval(ctx):
+    f = valid(ctx)
+    f["recommended_next_steps"].append({"action": "Block 203.0.113.77 now.", "type": "containment",
+                                        "rationale": "It is bad.", "requires_approval": False})
+    stored = accepted_with_note(ctx, f, "requires_approval set to true")
+    assert stored["recommended_next_steps"][-1]["requires_approval"] is True
+
+
+def test_findings_that_ignore_post_login_sudo_and_new_user_are_rejected(ctx):
+    """A live run (INV-20261121-6F291CC4) never cited the sudo to root (L65) or the new user (L66)."""
+    f = valid(ctx)
+    post = {SUDO, "wazuh_alerts.jsonl#L66"}
+
+    def drop(v):
+        if isinstance(v, dict):
+            return {k: ([r for r in x if r not in post] if k in ("evidence_refs", "severity_evidence_refs")
+                        and isinstance(x, list) else drop(x)) for k, x in v.items()}
+        return [drop(x) for x in v] if isinstance(v, list) else v
+    f = drop(f)
+    for k in ("related_events", "severity_justification", "timeline", "containment"):     # keep claims citable
+        f[k] = [c for c in f[k] if c["evidence_refs"]] or [{"statement": "See the login.", "evidence_refs": [SUCCESS]}]
+    f["mitre"] = [m for m in f["mitre"] if m["evidence_refs"]]
+    f["hypotheses"] = [{**h, "evidence_refs": h["evidence_refs"] or [SUCCESS]} for h in f["hypotheses"]]
+    out = rejected_with(ctx, f, "related_events: the correlation found privileged / account-change activity")
+    assert SUDO in json.dumps(out) and "wazuh_alerts.jsonl#L66" in json.dumps(out)
+
+
+def test_a_general_intel_verdict_in_free_text_is_labelled_when_the_run_has_mock_intel(ctx):
+    """Live run INV-20261128-283D0330: 'states an intelligence verdict without saying it is MOCK intel' in
+    confidence_rationale and alternative_explanations used up attempts; the only intel in a run is the MOCK feed."""
+    f = valid(ctx)
+    f["confidence_rationale"] = "Threat intelligence classifies the source as a known malicious scanner."
+    stored = accepted_with_note(ctx, f, "confidence_rationale: added 'MOCK intel'")
+    assert stored["confidence_rationale"].endswith("(MOCK intel)")
+
+
+def test_a_general_intel_verdict_without_any_intel_in_the_run_is_still_rejected(failed_ctx):
+    f = valid(failed_ctx)
+    f["confidence_rationale"] = "Threat intelligence classifies the source as a known malicious scanner."
+    rejected_with(failed_ctx, f, "confidence_rationale: states an intelligence verdict without saying it is MOCK")
+
+
+def test_a_verdict_and_an_intel_word_in_one_sentence_is_still_a_verdict(failed_ctx):
+    f = valid(failed_ctx)
+    f["confidence_rationale"] = "Logs are complete. The intel feed says the source is malicious."
+    rejected_with(failed_ctx, f, "confidence_rationale: states an intelligence verdict")
+
+
+def test_spraying_with_one_account_says_to_remove_it_and_what_to_use(ctx):
+    """INV-20261128-DED66D94 resubmitted T1110.003 five times: the rejection now says exactly what to do."""
+    f = valid(ctx)
+    f["mitre"].append({"technique_id": "T1110.003", "name": "Password Spraying", "justification": "Many failures.",
+                       "evidence_refs": [FAIL]})
+    rejected_with(ctx, f, "the correlation found other targeted accounts (a.rao): add their refs wazuh_alerts.jsonl#L")

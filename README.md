@@ -9,7 +9,7 @@ A junior-SOC-analyst agent for the Cehpoint AI Engineering Intern assessment. It
 Python **3.11-3.13** on Linux or macOS (Windows: use **WSL2**; Hermes does not run natively on Windows).
 
 ```bash
-git clone <repo-url> cehpoint-soc-agent && cd cehpoint-soc-agent
+git clone https://github.com/Praneeth63020/SOC-Agent.git cehpoint-soc-agent && cd cehpoint-soc-agent
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt && pip install -e .
 cp .env.example .env            # optional: set NVIDIA_API_KEY=nvapi-... for the real model
@@ -35,7 +35,7 @@ It ends with the severity / confidence (and whether the rubric agrees), the Mark
 | `NVIDIA_API_KEY` | (empty) | `nvapi-...`, only in `.env` (git-ignored); never printed (`check` shows "set") |
 | `NVIDIA_BASE_URL` / `NVIDIA_MODEL` | `https://integrate.api.nvidia.com/v1` / `nvidia/nemotron-3.5-lightning-30b-a3b` | any NIM model with tool calling. The brief named `meta/llama-3.3-70b-instruct`; NVIDIA no longer lists it (checked 2026-11-20) |
 | `SOC_MAX_ITERATIONS`, `SOC_INVESTIGATION_MAX_ITERATIONS`, `SOC_ASSESSMENT_MAX_ITERATIONS`, `SOC_REPORT_MAX_ITERATIONS` | 9 / 20 / 28 / 16 | Hermes step limits per phase |
-| `SOC_MAX_TOKENS` / `SOC_ASSESSMENT_MAX_TOKENS` | 4096 / 8192 | output tokens per LLM call (assessment and report phases use the larger cap) |
+| `SOC_MAX_TOKENS` / `SOC_ASSESSMENT_MAX_TOKENS` | 4096 / 8192 | output tokens per LLM call (plan, assessment and report phases use the larger cap) |
 | `SOC_API_MAX_RETRIES` | 6 | Hermes retries per LLM call on HTTP 429 / 5xx (backoff up to 60 s; Hermes's default 3 is too short for NVIDIA's free tier) |
 | `SOC_TOOL_TIMEOUT_S` | 5 | per tool call; a slower call returns `timeout` and no data |
 | `SOC_FAULTS` | (empty) | **tests / demos only**, e.g. `lookup_ip:timeout`; always labelled FAULT INJECTION in output and reports |
@@ -110,16 +110,16 @@ Full report (generated from the recorded results): [`docs/test-report.md`](docs/
 
 | Check | Result |
 |---|---|
-| pytest (offline; never calls NVIDIA) | **619 passed, 0 failed**; line coverage **94 %** of `src/soc_agent` |
-| flaky-test check | 3 more full runs: 619 / 619 passed each time; no test changed outcome |
+| pytest (offline; never calls NVIDIA) | **635 passed, 0 failed**; line coverage **93 %** of `src/soc_agent` |
+| flaky-test check | 3 more full runs: 635 / 635 passed each time; no test changed outcome |
 | scenario matrix, MOCK LLM (pipeline correctness) | **13 of 13**: normal, suspicious, benign, incomplete, two tool-failure variants, two extra Day 3 cases, two rejection runs, three safety runs (approval bypass, forged approval, prompt injection) |
-| scenario matrix, NVIDIA `nemotron-3.5-lightning-30b-a3b` (model quality), 3 runs per category | **11 of 15**: normal 3/3, incomplete 3/3, benign 2/3, tool failure 2/3, suspicious 1/3. In every completed run the agent's severity agreed with the rubric. Failures: three runs used up their findings attempts (MOCK-intel labels, a MITRE name repeated wrong, refs to correlation fact ids), one compromise run did not cite the sudo / useradd lines. p50 latency: plan 38 s, assess 325 s, report 54 s |
+| scenario matrix, NVIDIA `nemotron-3.5-lightning-30b-a3b` (model quality), 3 runs per category | **14 of 15**: normal 3/3, suspicious 3/3, benign 3/3, tool failure 3/3, incomplete 2/3. In every completed run the agent's severity agreed with the rubric; findings were accepted within 1-4 submissions. The failure: one plan hit the 4096-token output cap and the model wrote it as text (fixed after the matrix: the plan phase now has the 8192 cap, verified with 5 more live plan runs, all accepted). The Day 5 matrix before the reliability fixes passed 11 of 15 (see CHANGELOG). p50 latency: plan 34 s, assess 134 s, report 32 s |
 | clean-room verification (zip -> empty folder -> new venv -> install -> secret scan, check, pytest, matrix, demo, verify-audit) | **all steps pass** |
 | CI on GitHub | not run from here (runs on push) |
 
 Run them yourself: `pytest` (offline; never calls NVIDIA), `python scripts/run_scenarios.py` (scenario matrix; `--provider nvidia --repeat 3` for the real model), `scripts/check_flaky.sh`, `python scripts/make_test_report.py`, `scripts/verify_clean_room.sh`. CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): secret scan -> check -> pytest with coverage + junit -> scenario matrix (mock) -> verify-audit -> demo -> test report artifact.
 
-Sample incident reports (generated, unedited): one per category from the MOCK LLM, and the real model's reports, e.g. the suspicious scenario: [`docs/samples/nvidia/compromise-nemotron-3.5-lightning-30b-a3b-2026-11-21.md`](docs/samples/nvidia/compromise-nemotron-3.5-lightning-30b-a3b-2026-11-21.md). Index: [`docs/samples/`](docs/samples/README.md).
+Sample incident reports (generated, unedited): one per category from the MOCK LLM, and the real model's reports, e.g. the suspicious scenario: [`docs/samples/nvidia/compromise-nemotron-3.5-lightning-30b-a3b-2026-11-28.md`](docs/samples/nvidia/compromise-nemotron-3.5-lightning-30b-a3b-2026-11-28.md). Index: [`docs/samples/`](docs/samples/README.md).
 
 ## Security considerations
 
@@ -132,7 +132,7 @@ Summary of [`docs/security.md`](docs/security.md) (threat model: 16 threats, eac
 
 ## Known limitations
 
-- **The real model is not deterministic.** 11 of 15 NVIDIA runs met their expectations; runs needed 2-11 findings submissions, and 3 used up their attempts (a run whose findings are never accepted is `failed`; nothing is filled in). The model sometimes repeats the same rejected mistake (e.g. a MITRE name) until the attempts run out. The free NVIDIA tier rate-limits (HTTP 429); an assessment takes ~5 minutes. See the NVIDIA section of the test report.
+- **The real model is not deterministic.** 14 of 15 NVIDIA runs met their expectations; findings needed 1-4 submissions (the checks reject unsupported claims, and the model fixes them). Mechanical slips (a missing MOCK label, a MITRE name, a fact id as a ref) are corrected by code and noted in the audit trail; analytical errors (a reputation claim without a successful lookup, password spraying with one account, high confidence despite gaps) are still rejections, and a model that keeps repeating one can use up its attempts (the run is then `failed`; nothing is filled in). The free NVIDIA tier rate-limits (HTTP 429); a full run takes about 3-4 minutes. See the NVIDIA section of the test report.
 - **The MOCK LLM agrees with the rubric by construction**: the mock rows prove the pipeline, not reasoning quality.
 - **Validation checks traceability, not truth**: a claim must cite real refs of this run, but the code does not check that the cited event says what the claim says (except MITRE event types, IP reputation and the analytical checks listed in `docs/tools.md`).
 - **All evidence is local and SYNTHETIC / MOCK**; no live Wazuh, packet capture, intel feed or CVE service. Correlation is scoped to the alert's account / host / source IP (no multi-host campaigns).

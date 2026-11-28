@@ -2,6 +2,18 @@
 
 Day-by-day summary of the prototype. Commits and dates are taken from `git log` (no dates are invented). Per-day demo scripts: [`docs/history/`](docs/history/README.md).
 
+## After Day 5: real-model reliability (review follow-up, 2026-11-28)
+
+The Day 5 NVIDIA matrix passed 11 of 15 runs: three runs used up their findings attempts on mechanical slips, one compromise run never cited the post-login sudo / new user. Analysis of every rejection in those runs, then:
+
+- **Mechanical corrections by code instead of rejections** (`submit_findings`, `submit_report_content`): a correlate_evidence fact id sent as a ref becomes that fact's refs; an intel ref for the internal source IP (lookup_ip found no record) becomes the refs of `source_ip_type` / `source_ip_baseline`; a text that rests on this run's MOCK intel gets "(MOCK intel)"; a text that cites evidence and discusses a looked-up IP's reputation gets that IP's lookup ref; a MITRE id gets its catalog name; a containment verb labelled investigative becomes containment, and containment / remediation always require approval; an empty `pending_action_id` is left out. Each correction is listed in the reply's `notes`; the audit trail keeps the arguments exactly as the model sent them. Nothing is corrected for an IP whose lookup failed or that was never looked up, or for a claim without evidence: those stay rejections.
+- **New check**: findings must cite every sudo / account change the correlation found on the host after the login (brief question d).
+- **False positive fixed**: an intelligence "verdict" now needs an intel word and a verdict word in the same sentence ("no threat reputation in the feed. ... no suspicious outbound connections" lost a benign run its report).
+- **Clearer feedback**: T1110.003 with one targeted account says to remove it and use T1110.001 (a run resubmitted it five times), or lists the other accounts' refs.
+- **Plan output cap**: the plan phase now gets the 8192-token cap of the assess / report phases (`SOC_ASSESSMENT_MAX_TOKENS`); a live plan hit 4096, and the model then wrote the plan as text instead of submitting it.
+- Tests for every correction and for what is still refused; README clone URL.
+- **Result**: NVIDIA matrix (nemotron-3.5-lightning-30b-a3b, 3 runs x 5 categories, 2026-11-28) **14 of 15** (was 11 of 15): suspicious 3/3 (was 1/3), benign 3/3, tool failure 3/3, normal 3/3, incomplete 2/3; findings accepted within 1-4 submissions (was 2-11); severity agreed with the rubric in every completed run. The one failure was the plan-cap truncation, fixed after the matrix and verified with 5 further live plan runs on the same alert (all accepted, no truncation; two needed more than 4096 output tokens). New samples in `docs/samples/nvidia/`.
+
 ## Day 5: integration, testing, hardening, documentation (final "Day 5" commit on main)
 
 - **End-to-end flow and first run**: `run` ends with a result block (severity / confidence and rubric agreement, report paths, pending actions, the exact approve / reject / execute / close commands). `scripts/demo.sh`: fresh demo database -> check -> compromise scenario (NVIDIA if a key is set, otherwise MOCK with a loud notice; also falls back to MOCK if the real-model run fails or requests nothing) -> execute without approval (refused) -> approval as "hermes" (refused) -> analyst approval -> SIMULATED execution (twice, idempotent) -> reject the rest -> close -> report -> audit -> verify-audit.

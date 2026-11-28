@@ -141,3 +141,18 @@ def test_cli_json_and_out(tmp_path, mock_settings, capsys, monkeypatch):
                  "--out", str(out_file)]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "planned" and json.loads(out_file.read_text()) == result["plan"]
+
+
+def test_the_plan_phase_gets_the_larger_output_cap(alert, mock_settings, monkeypatch):
+    """INV-20261128-13C3F3EC: a live plan hit the 4096-token cap and the model then wrote the plan as text."""
+    import soc_agent.planner as planner
+    seen = {}
+    real = planner.build_agent
+
+    def spy(settings, *a, **kw):
+        seen["max_tokens"] = settings.max_tokens
+        return real(settings, *a, **kw)
+    monkeypatch.setattr(planner, "build_agent", spy)
+    res = plan_investigation(alert, mock_settings)
+    assert res.plan is not None
+    assert seen["max_tokens"] == max(mock_settings.max_tokens, mock_settings.assessment_max_tokens) == 8192

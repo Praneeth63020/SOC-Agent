@@ -23,7 +23,7 @@ run_step() {      # name, command...
   if "$@" > "$TMP/step.log" 2>&1; then STEPS+=("$name|1|$(tail -1 "$TMP/step.log" | tr -d '|\r' | cut -c1-120)")
   else STEPS+=("$name|0|$(tail -3 "$TMP/step.log" | tr '\n|' ' /' | cut -c1-200)"); tail -20 "$TMP/step.log"; fi
 }
-run_step "new venv ($BASE_PY)" "$BASE_PY" -m venv .venv
+run_step "new venv ($(basename "$BASE_PY"))" "$BASE_PY" -m venv .venv
 run_step "pip install -r requirements.txt && pip install -e ." bash -c ".venv/bin/pip install -q -r requirements.txt && .venv/bin/pip install -q -e . && .venv/bin/pip list 2>/dev/null | grep -i hermes"
 run_step "python scripts/check_secrets.py" .venv/bin/python scripts/check_secrets.py
 run_step "python -m soc_agent check" .venv/bin/python -m soc_agent check

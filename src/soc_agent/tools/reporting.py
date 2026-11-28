@@ -16,10 +16,12 @@ Checks (besides the strict schema applied by the wrapper):
 """
 from __future__ import annotations
 
+import copy
 import re
 
 from soc_agent.schemas import load_tool_schema
-from soc_agent.tools.assessment import _CONTAINMENT, _reputation_problems
+from soc_agent.tools.assessment import (MOCK_LABEL, _CONTAINMENT, _reputation_problems, cite_and_label,
+                                        expand_fact_ids, label_mock_intel)
 from soc_agent.tools.base import RunContext, ToolFailure, ToolRejection, ToolSpec
 
 MAX_SUMMARY_WORDS = 150
@@ -100,6 +102,45 @@ def _submit_report_content(args: dict, ctx: RunContext) -> dict:
                                          "short sentence."}
 
 
+def _prepare_report_content(args: dict, ctx: RunContext) -> tuple[dict, list[str]]:
+    """Mechanical corrections (noted and audited; the audit trail keeps the arguments as sent): fact ids -> their
+    refs, the MOCK intel label, an empty pending_action_id (null / "") left out, containment recognised and
+    approval required (only ever stricter). Tolerant of malformed arguments: the schema check comes later."""
+    if not isinstance(args, dict):
+        return args, []
+    args = copy.deepcopy(args)
+    fixes = expand_fact_ids(args, ctx)
+    known = {r.split("#", 1)[1] for r, tool in ctx.evidence_refs.items() if tool == "lookup_ip"}
+    args["executive_summary"], cited, done = cite_and_label(args.get("executive_summary"),
+                                                            args.get("summary_evidence_refs"), ctx, known, set())
+    if cited:
+        fixes.append(f"summary_evidence_refs: cited {', '.join(cited)} (the summary discusses that IP's reputation)")
+    if done:
+        fixes.append("executive_summary: added 'MOCK intel' (it cites the MOCK intel feed)")
+    if "executive_summary" in args and args["executive_summary"] is None:
+        del args["executive_summary"]
+    for i, r in enumerate(args.get("recommendations") if isinstance(args.get("recommendations"), list) else [], 1):
+        if not isinstance(r, dict):
+            continue
+        if "pending_action_id" in r and r["pending_action_id"] in (None, ""):
+            del r["pending_action_id"]
+            fixes.append(f"recommendations {i}: empty pending_action_id left out")
+        if r.get("type") == "investigative" and isinstance(r.get("action"), str) and \
+                (hit := _CONTAINMENT.search(r["action"])):
+            r["type"] = "containment"
+            fixes.append(f"recommendations {i}: {hit.group(0)!r} is a containment action: type set to containment")
+        if r.get("type") in ("containment", "remediation") and r.get("requires_approval") is not True:
+            r["requires_approval"] = True
+            fixes.append(f"recommendations {i}: {r['type']} needs analyst approval: requires_approval set to true")
+        if isinstance(r.get("action"), str) and isinstance(r.get("rationale"), str):
+            _, done = label_mock_intel(r["action"] + " " + r["rationale"], None, ctx, known)
+            if done:
+                r["rationale"] = r["rationale"].rstrip() + MOCK_LABEL
+                fixes.append(f"recommendations {i}: added 'MOCK intel'")
+    return args, ([f"Corrected by code (nothing else changed; keep these in a resubmission): {'; '.join(fixes)}."]
+                  if fixes else [])
+
+
 SUBMIT_REPORT_CONTENT = ToolSpec(
     name="submit_report_content",
     description=("Submit your part of the incident report (exactly once, after any request_action calls): "
@@ -110,6 +151,7 @@ SUBMIT_REPORT_CONTENT = ToolSpec(
                  "action_id as pending_action_id. Everything else in the report is built by code."),
     parameters=load_tool_schema("submit_report_content", "input"),
     handler=_submit_report_content,
+    prepare=_prepare_report_content,
     permission="write_internal",
     output_schema=load_tool_schema("submit_report_content", "output"),
     summarize=lambda r: "report content accepted",

@@ -13,6 +13,7 @@ the outcome. Day 4: the same phase is also written to the SQLite history / audit
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import time
 import uuid
@@ -125,7 +126,11 @@ def plan_investigation(alert: dict, settings: Settings, mock_scenario: str = "no
     try:
         server_cm = MockLLMServer(mock_scenario) if settings.is_mock else contextlib.nullcontext()
         with server_cm as server:
-            agent = build_agent(settings, DAY1_TOOLS, session_id=investigation_id,
+            # the plan gets the larger output cap of the assess / report phases: a live plan (INV-20261128-13C3F3EC)
+            # hit 4096 tokens, Hermes asked for a continuation and the model then wrote the plan as text
+            plan_settings = dataclasses.replace(settings, max_tokens=max(settings.max_tokens,
+                                                                        settings.assessment_max_tokens))
+            agent = build_agent(plan_settings, DAY1_TOOLS, session_id=investigation_id,
                                 base_url=server.base_url if server else None)
             record["exposed_tools"] = exposed_tool_names(agent)
             out = agent.run_conversation(task, system_message=PLANNER_SYSTEM, task_id=investigation_id)

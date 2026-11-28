@@ -27,12 +27,13 @@ class Settings:
     base_url: str                # empty for mock: filled in when the in-process server starts
     api_key: str | None
     model: str
-    max_tokens: int = 4096       # a full plan is one tool call; ~1.5k tokens for the mock's 7 steps
+    max_tokens: int = 4096       # investigation phase output cap (plan / assess / report use assessment_max_tokens)
     max_iterations: int = 9      # planning phase step limit: get_alert + up to 3 checked + 3 format-rejected plans
     investigation_max_iterations: int = 20   # investigation phase: one round per evidence tool call (+ retries)
     assessment_max_iterations: int = 28      # assessment phase: evidence calls, follow-ups, correlate, findings (+ retries)
     report_max_iterations: int = 16          # report phase: action requests, report content (+ retries)
-    assessment_max_tokens: int = 8192        # findings are one large tool call (~3k tokens) plus the model's reasoning
+    assessment_max_tokens: int = 8192        # plan, findings and report content: one large tool call each plus
+                                             # the model's reasoning (a live plan needed ~6k output tokens)
     tool_timeout_s: float = 5.0  # per tool call; a slower call returns status "timeout" and no data
     api_max_retries: int = 6     # Hermes retries per LLM call (HTTP 429 / 5xx, backoff up to 60 s); Hermes default 3
     hermes_home: Path = PROJECT_ROOT / ".hermes"   # isolated Hermes state, git-ignored

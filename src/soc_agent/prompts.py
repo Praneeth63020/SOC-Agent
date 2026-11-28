@@ -205,6 +205,9 @@ Findings rules (submit_findings checks them in code):
   correlate_evidence facts source_ip_type and source_ip_baseline and THEIR evidence_refs.
 - Fact ids of correlate_evidence (source_ip_baseline, failures_by_account, ...) are NOT refs:
   cite the strings in the fact's evidence_refs.
+- related_events must cite every privileged action (sudo) and account change (new user) that
+  correlate_evidence found on the host after the login (signals.refs.privileged /
+  signals.refs.account_changes): they are the strongest evidence of what the login led to.
 - evidence_refs are ONLY strings like wazuh_alerts.jsonl#L64, tshark_sessions.csv#row5,
   ip_reputation.json#203.0.113.77, inventory.json#hosts/fin-app-01 exactly as a tool returned
   them (the facts of correlate_evidence list the right ones). Never a description of a result.

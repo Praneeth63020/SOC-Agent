@@ -1,21 +1,22 @@
 {
-  "incident_id": "INV-20261121-F67BC349",
+  "incident_id": "INV-20261128-48F8AE6A",
   "alert_id": "ALERT-2026-0101",
   "version": 1,
   "title": "sshd: authentication failed. - j.mehta on fin-app-01",
   "status": "Under Investigation",
   "resolution": null,
   "severity": "low",
-  "severity_rationale": "Per severity rubric: low holds because success came from account's usual source IP (10.20.1.45 IS in baseline per inventory.json#accounts/j.mehta) after fewer than 10 failures (only 1 failure), no other accounts were targeted, and nothing suspicious followed. This holds even on the high-criticality host fin-app-01. The rubric was checked in the order critical, high, low; low applies as the success came from the usual source after a single failure.",
+  "severity_rationale": "Based on the severity rubric: low severity applies because the success came from the account's usual source IP (fact source_ip_baseline: IS in the baseline) after fewer than 10 failures (1 failure), no other accounts were targeted, and nothing suspicious followed. This holds even though the host is high-criticality. The rubric checked in order: critical (not met - no brute force >=10 and no sudo/new account after login on high-criticality host or outbound to malicious destination), high (not met - no external IP outside baseline, no sudo/account change/suspicious outbound after success), low (met - benign explanation supported by evidence).",
   "severity_evidence_refs": [
+    "inventory.json#accounts/j.mehta",
     "wazuh_alerts.jsonl#L5",
     "wazuh_alerts.jsonl#L6",
-    "inventory.json#accounts/j.mehta"
+    "inventory.json#hosts/fin-app-01"
   ],
   "confidence": "medium",
-  "confidence_rationale": "Authentication logs and asset context are complete. Network session data (tshark) cannot determine SSH login outcomes due to encryption. Some gaps exist in pre-alert login history outside the searched window. Confidence is medium.",
+  "confidence_rationale": "Confidence is medium because the evidence is largely consistent across multiple data sources (Wazuh alerts, asset inventory, tshark sessions), but the data is synthetic lab data and the MOCK intel feed provides limited IP reputation information. No tool failures or gaps were reported in the final correlate_evidence run.",
   "executive_summary": {
-    "text": "On 2026-11-18 at 08:30 UTC, a single SSH authentication failure was recorded for account j.mehta from source IP 10.20.1.45 on the finance application server fin-app-01, followed 9 seconds later by a successful publickey login from the same IP. The source IP 10.20.1.45 is internal and j.mehta has legitimate expected publickey access to fin-app-01 per asset inventory. Severity is rated low with medium confidence; the single failure from the usual source after fewer than 10 attempts does not indicate compromise. Unknowns: the encrypted SSH session prevents determination of exact login outcome from network data alone, and full authentication history outside the 07:00-09:00 window on 2026-11-18 is unavailable. No containment action is required; standard monitoring applies.",
+    "text": "Investigation INV-20261128-48F8AE6A of alert ALERT-2026-0101 examined an SSH authentication event on fin-app-01. At 2026-11-18T08:30:05.410Z, account j.mehta failed password authentication from internal IP 10.20.1.45 (per MOCK intel). Successful publickey authentication occurred at 08:30:14.902Z from the same source IP. No sudo commands, new accounts, or suspicious outbound activity were observed after login. Source IP 10.20.1.45 is classified internal (MOCK intel). Severity: low. Confidence: medium. Unknowns: post-compromise actions in encrypted SSH sessions could not be fully determined. The event appears consistent with a legitimate user retry after a possible credential mistype.",
     "evidence_refs": [
       "wazuh_alerts.jsonl#L5",
       "wazuh_alerts.jsonl#L6",
@@ -164,12 +165,15 @@
         "claims": [
           {
             "evidence_refs": [
-              "wazuh_alerts.jsonl#L5",
-              "wazuh_alerts.jsonl#L6",
-              "inventory.json#hosts/fin-app-01",
               "inventory.json#accounts/j.mehta"
             ],
-            "statement": "Account j.mehta on host fin-app-01 involved in alert ALERT-2026-0101"
+            "statement": "Account j.mehta is involved in the SSH authentication event on fin-app-01"
+          },
+          {
+            "evidence_refs": [
+              "inventory.json#hosts/fin-app-01"
+            ],
+            "statement": "Asset fin-app-01 (10.20.5.17) is the host involved in the alert"
           }
         ]
       },
@@ -180,19 +184,13 @@
             "evidence_refs": [
               "wazuh_alerts.jsonl#L5"
             ],
-            "statement": "At 2026-11-18T08:30:05.410Z, failed SSH login attempt for j.mehta from 10.20.1.45 on fin-app-01"
+            "statement": "At 2026-11-18T08:30:05.410Z, an SSH authentication failure was recorded for j.mehta from 10.20.1.45 on fin-app-01"
           },
           {
             "evidence_refs": [
               "wazuh_alerts.jsonl#L6"
             ],
-            "statement": "At 2026-11-18T08:30:14.902Z, successful SSH publickey login for j.mehta from 10.20.1.45 on fin-app-01"
-          },
-          {
-            "evidence_refs": [
-              "tshark_sessions.csv#row5"
-            ],
-            "statement": "TCP session 10.20.1.45:50634 -> 10.20.5.17:22 (tshark_sessions.csv#row5) carried the successful login"
+            "statement": "At 2026-11-18T08:30:14.902Z, j.mehta successfully authenticated via SSH publickey from 10.20.1.45 on fin-app-01"
           }
         ]
       },
@@ -201,9 +199,10 @@
         "claims": [
           {
             "evidence_refs": [
-              "wazuh_alerts.jsonl#L5"
+              "wazuh_alerts.jsonl#L6",
+              "inventory.json#accounts/j.mehta"
             ],
-            "statement": "Source IP 10.20.1.45 is classified internal (MOCK intel: not looked up in the feed per RFC 1918 classification)"
+            "statement": "Source IP 10.20.1.45 is classified as internal (MOCK intel)"
           }
         ]
       },
@@ -214,15 +213,21 @@
             "evidence_refs": [
               "wazuh_alerts.jsonl#L6"
             ],
-            "statement": "No sudo actions or account changes detected by j.mehta on fin-app-01 after the successful login (08:30:14Z)"
+            "statement": "No sudo actions were executed by j.mehta after the successful login on fin-app-01"
           },
           {
             "evidence_refs": [
-              "tshark_sessions.csv#row1",
-              "tshark_sessions.csv#row4",
-              "tshark_sessions.csv#row5"
+              "wazuh_alerts.jsonl#L6"
             ],
-            "statement": "TCP sessions from 10.20.1.45 to fin-app-01:22 recorded on 2026-11-16 and 2026-11-18 (tshark_sessions.csv#row1, row4, row5)"
+            "statement": "No new local accounts were created on fin-app-01 after the login"
+          },
+          {
+            "evidence_refs": [
+              "tshark_sessions.csv#row4",
+              "tshark_sessions.csv#row5",
+              "tshark_sessions.csv#row6"
+            ],
+            "statement": "TCP sessions from 10.20.1.45 to fin-app-01 were observed before and after the alert period via tshark (rows 4-6)"
           }
         ]
       },
@@ -231,11 +236,11 @@
         "claims": [
           {
             "evidence_refs": [
+              "inventory.json#accounts/j.mehta",
               "wazuh_alerts.jsonl#L5",
-              "wazuh_alerts.jsonl#L6",
-              "inventory.json#accounts/j.mehta"
+              "wazuh_alerts.jsonl#L6"
             ],
-            "statement": "Severity is low: single failure from account's usual source IP, success after 9.5s, no brute force (>=10 failures), no other accounts targeted, no suspicious follow-on activity. Rubric: low holds even on high-criticality host when success comes from usual source after <10 failures."
+            "statement": "Severity is low because the success came from the account's usual source IP (baseline) after fewer than 10 failures, no other accounts were targeted, and nothing suspicious followed"
           }
         ]
       },
@@ -249,7 +254,7 @@
               "wazuh_alerts.jsonl#L5",
               "wazuh_alerts.jsonl#L6"
             ],
-            "statement": "No containment is indicated: source IP 10.20.1.45 is internal and j.mehta has legitimate access per asset inventory; standard monitoring applies."
+            "statement": "No containment is indicated: login succeeded from usual source after single failure, no post-login privileged actions or suspicious activity"
           }
         ]
       }
@@ -257,67 +262,63 @@
     "hypotheses": [
       {
         "id": "H1",
-        "description": "Malicious password guessing attack targeting j.mehta account on fin-app-01",
+        "description": "Malicious attacker attempting to gain unauthorized access to the SSH service on fin-app-01 using credentials for j.mehta.",
         "benign": false,
         "status": "refuted",
-        "reasoning": "Only 1 failure from usual source IP; success after 9.5s; no brute force pattern (>=10 failures required). Source IP 10.20.1.45 is in j.mehta's baseline.",
+        "reasoning": "Evidence shows source IP is in account's baseline, only 1 failure, success after 9.5s, no privileged actions or suspicious follow-on activity; attacker would typically use external IP or target multiple accounts",
         "evidence_refs": [
+          "inventory.json#accounts/j.mehta",
           "wazuh_alerts.jsonl#L5",
           "wazuh_alerts.jsonl#L6",
-          "inventory.json#accounts/j.mehta"
+          "inventory.json#hosts/fin-app-01"
         ]
       },
       {
         "id": "H2",
-        "description": "Benign - user j.mehta mistyped password or script with stale credentials",
+        "description": "Legitimate user j.mehta mistyped password once.",
         "benign": true,
         "status": "supported",
-        "reasoning": "Single failure from usual source IP followed by successful login via usual method; benign explanation consistent with mistyped password or script retry.",
+        "reasoning": "Single failure from usual source IP, followed by successful publickey authentication consistent with legitimate user mistyping password once",
         "evidence_refs": [
+          "inventory.json#accounts/j.mehta",
           "wazuh_alerts.jsonl#L5",
-          "wazuh_alerts.jsonl#L6",
-          "inventory.json#accounts/j.mehta"
+          "wazuh_alerts.jsonl#L6"
         ]
       },
       {
         "id": "H3",
-        "description": "Test of stolen credentials by an actor with prior access",
+        "description": "Automated script or service with stale password credentials.",
         "benign": false,
         "status": "refuted",
-        "reasoning": "Source IP 10.20.1.45 is usual for j.mehta account; only 1 failure observed; no evidence of external actor testing stolen credentials.",
+        "reasoning": "Login pattern (single failure, immediate success from baseline IP) is inconsistent with automated scanning or stale credentials; account's usual login method is publickey per inventory",
         "evidence_refs": [
+          "inventory.json#accounts/j.mehta",
           "wazuh_alerts.jsonl#L5",
-          "wazuh_alerts.jsonl#L6",
-          "inventory.json#accounts/j.mehta"
+          "wazuh_alerts.jsonl#L6"
         ]
       }
     ],
     "recommended_next_steps": [
       {
-        "action": "Monitor for repeated SSH authentication failures from source IP 10.20.1.45 for account j.mehta over the next 24-48 hours",
-        "rationale": "Assess if this single failure is part of a broader pattern or brute force attempt targeting the j.mehta account",
+        "action": "Monitor j.mehta's future SSH login attempts on fin-app-01 for any pattern change or increase in failure frequency",
+        "rationale": "Single failure from usual source is low risk, but ongoing monitoring can detect if pattern changes",
         "requires_approval": false,
         "type": "investigative"
       },
       {
-        "action": "No immediate containment action required; source IP 10.20.1.45 is internal and j.mehta has legitimate access per asset inventory. Continue standard monitoring for pattern recurrence.",
-        "rationale": "Source IP is organization-internal and account has legitimate; no urgent containment needed based on single failure from usual source",
+        "action": "No immediate containment required; event appears benign per evidence. Any containment action requires analyst approval.",
+        "rationale": "Evidence shows login from usual source after single failure, no post-login suspicious activity",
         "requires_approval": true,
         "type": "containment"
       }
     ]
   },
   "alternative_explanations": [
-    "User j.mehta mistyped password once then corrected and logged in via usual publickey method from usual source IP 10.20.1.45 (Pune office)",
-    "Stale credential script or automated task ran once with incorrect credentials then succeeded on retry",
-    "Normal re-attempt after transient network connectivity issue resolved"
+    "Legitimate user j.mehta may have mistyped password once then re-authenticated via publickey",
+    "A scheduled service or script may have triggered a password retry that succeeded with the correct credentials"
   ],
   "gaps_unknowns": {
     "gaps": [
-      {
-        "id": "tshark_wazuh_not_comparable",
-        "statement": "No successful Wazuh search covered every login attempt from 10.20.1.45 in the window (e.g. the search was limited to one account); counts were not compared."
-      },
       {
         "id": "post_login_not_covered",
         "statement": "Activity on fin-app-01 in the 30 minutes after the login (2026-11-18T08:30:14.902Z) was not fully searched in tshark (outbound sessions): post-login actions may be missing."
@@ -325,22 +326,20 @@
     ],
     "conflicts": [],
     "unknowns": [
-      "Encrypted SSH session prevents determination of exact login outcome from tshark network data alone",
-      "Full authentication history for j.mehta outside the searched time window (before 07:00 and after 09:00 on 2026-11-18) is not available"
+      "Post-compromise actions (sudo, new accounts, outbound) on fin-app-01 after 2026-11-18T08:30:14.902Z cannot be fully determined from encrypted SSH sessions in tshark data"
     ]
   },
   "mitre": [],
   "recommendations": [
     {
       "priority": 1,
-      "action": "Monitor for repeated SSH authentication failures from source IP 10.20.1.45 for account j.mehta over the next 24-48 hours",
+      "action": "Monitor j.mehta's future SSH login attempts on fin-app-01 for any pattern change or increase in failure frequency",
       "type": "investigative",
-      "rationale": "Assess if this single failure is part of a broader pattern or brute force attempt targeting the j.mehta account",
-      "expected_impact": "Early detection of potential brute force or pattern recurrence through continued monitoring",
+      "rationale": "Single failure from usual source is low risk, but ongoing monitoring can detect if pattern changes",
+      "expected_impact": "Minimal - ongoing log review with no immediate system disruption",
       "evidence_refs": [
         "wazuh_alerts.jsonl#L5",
-        "wazuh_alerts.jsonl#L6",
-        "tshark_sessions.csv#row5"
+        "wazuh_alerts.jsonl#L6"
       ],
       "requires_approval": false,
       "pending_action_id": null,
@@ -349,10 +348,10 @@
     },
     {
       "priority": 2,
-      "action": "No immediate containment action required; continue standard monitoring for pattern recurrence",
+      "action": "No immediate containment required; event appears benign per evidence. Any containment action requires analyst approval.",
       "type": "containment",
-      "rationale": "Source IP is organization-internal and account has legitimate access per asset inventory; no urgent containment needed based on single failure from usual source",
-      "expected_impact": "No immediate change to security posture; ongoing monitoring maintains situational awareness",
+      "rationale": "Evidence shows login from usual source after single failure, no post-login suspicious activity",
+      "expected_impact": "None - event assessed as benign, no actions taken",
       "evidence_refs": [
         "inventory.json#accounts/j.mehta",
         "inventory.json#hosts/fin-app-01",
@@ -374,8 +373,8 @@
     "rubric_rule": "L2: benign explanation supported - success from the account's usual source after few failures, no other accounts targeted, no suspicious activity after the login",
     "rubric_score": 4,
     "agent_confidence": "medium",
-    "rubric_confidence": "low",
-    "confidence_agrees": false
+    "rubric_confidence": "medium",
+    "confidence_agrees": true
   },
   "provenance": {
     "runtime": "hermes-agent",
@@ -383,7 +382,7 @@
     "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
     "mock": false,
     "app_version": "1.0.0",
-    "plan_id": "PLAN-INV-20261121-F67BC349",
+    "plan_id": "PLAN-INV-20261128-48F8AE6A",
     "assembled_by": "code (soc_agent/report.py) from the stored assessment, evidence index and approval records",
     "agent_contributed": [
       "executive_summary",
@@ -454,5 +453,5 @@
       "excerpt": "TCP session 10.20.1.45:50701 -> 10.20.5.17:443 (tcp.stream 5), duration 1504 s, 5120330 bytes"
     }
   ],
-  "generated_at": "2026-11-21T09:33:08.020+00:00"
+  "generated_at": "2026-11-28T20:57:20.610+00:00"
 }
